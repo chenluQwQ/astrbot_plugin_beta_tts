@@ -106,6 +106,12 @@
         "type": "bool",
         "hint": "开启后发送语音的同时保留去除 [voice] 标记后的原始文本。",
         "default": false
+      },
+      "live_optimize": {
+        "description": "Live 模式语音也经过小模型处理",
+        "type": "bool",
+        "hint": "Live 模式（实时语音对话）由 AstrBot 逐句直接合成，默认不经过本插件。开启后每句先经小模型清洗、标注情绪并按朗读语言翻译，再走 MiniMax 中转；每句多一次小模型调用，会增加延迟。",
+        "default": false
       }
     }
   },

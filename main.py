@@ -44,13 +44,16 @@ class BetaTTSPlugin(Star):
     async def initialize(self) -> None:
         self._http_client = httpx.AsyncClient(timeout=60.0, follow_redirects=True)
         self._sync_profile_probabilities()
+        self._wrap_tts_providers()
         logger.info(f"[BetaTTS] 小贝的智能语音优化（MiniMax专用）v{PLUGIN_VERSION} 已启动")
 
     @filter.on_astrbot_loaded()
     async def on_astrbot_loaded(self) -> None:
         self._sync_profile_probabilities()
+        self._wrap_tts_providers()
 
     async def terminate(self) -> None:
+        self._unwrap_tts_providers()
         if self._http_client is not None:
             await self._http_client.aclose()
             self._http_client = None
@@ -430,9 +433,11 @@ class BetaTTSPlugin(Star):
                 logger.warning(f"[BetaTTS] 读取最近上下文失败: {e}")
             return []
 
-    def _get_target_language(self, event: AstrMessageEvent) -> str:
+    def _get_target_language(self, event: AstrMessageEvent | None) -> str:
         """本轮朗读语言：工具参数优先，其次插件配置；空字符串表示保持原文语言。"""
-        from_tool = str(event.get_extra("_beta_tts_language", "") or "").strip()
+        from_tool = (
+            str(event.get_extra("_beta_tts_language", "") or "").strip() if event else ""
+        )
         if from_tool:
             return from_tool
         return resolve_tts_language(
@@ -453,14 +458,14 @@ class BetaTTSPlugin(Star):
 
     async def _run_llm_optimizer(
         self,
-        event: AstrMessageEvent,
+        event: AstrMessageEvent | None,
         text: str,
         tts_provider: Any,
         *,
         force_tts: bool = False,
         target_language: str = "",
     ) -> dict[str, Any] | None:
-        umo = event.unified_msg_origin
+        umo = event.unified_msg_origin if event is not None else None
         llm_id = str(self._cfg("model_settings", "llm_provider_id", "") or "").strip()
         if not llm_id:
             try:
@@ -500,10 +505,14 @@ class BetaTTSPlugin(Star):
             or "日常对话、问候、故事、解释和情绪表达都适合朗读；仅纯代码块、长链接、复杂表格或报错堆栈不适合朗读。如果用户在最新消息中明确要求朗读/用语音，或 ai_forced_voice 为 true，应尽量判定 can_speak=true 并做口语化精简。"
         )
         spec = get_minimax_spec(model_name=model_name)
-        recent_context = await self._get_recent_context(umo, ctx_cnt)
-        user_msg = str(getattr(event, "message_str", "") or "")[:300]
-        is_group = bool(event.get_group_id()) if hasattr(event, "get_group_id") else (":GroupMessage:" in umo)
-        sender_name = str(event.get_sender_name() or "").strip() if hasattr(event, "get_sender_name") else ""
+        if event is not None:
+            recent_context = await self._get_recent_context(umo, ctx_cnt)
+            user_msg = str(getattr(event, "message_str", "") or "")[:300]
+            is_group = bool(event.get_group_id()) if hasattr(event, "get_group_id") else (":GroupMessage:" in umo)
+            sender_name = str(event.get_sender_name() or "").strip() if hasattr(event, "get_sender_name") else ""
+        else:
+            # Live 模式逐句合成时拿不到消息事件，只处理这一句
+            recent_context, user_msg, is_group, sender_name = [], "", False, ""
         if self._is_debug():
             logger.info(
                 f"[BetaTTS] 上下文注入: 场景={'群聊' if is_group else '私聊'}, "
@@ -575,6 +584,74 @@ class BetaTTSPlugin(Star):
         )
 
     # =========================================================================
+    # Live 模式：AstrBot 逐句调用 TTS Provider，不经过 on_decorating_result
+    # =========================================================================
+
+    def _wrap_tts_providers(self) -> None:
+        """包装 TTS Provider 的 get_audio；开关关闭时直接调用原方法。"""
+        try:
+            providers = self.context.get_all_tts_providers() or []
+        except Exception:
+            return
+        for provider in providers:
+            if hasattr(provider, "_beta_tts_original_get_audio"):
+                continue
+            original = provider.get_audio
+
+            async def wrapped(text: str, _provider=provider, _original=original) -> str:
+                if not (
+                    self.config.get("enabled", True)
+                    and self._cfg("trigger_settings", "live_optimize", False)
+                    and text
+                    and text.strip()
+                ):
+                    return await _original(text)
+                return await self._live_get_audio(_provider, _original, text.strip())
+
+            provider._beta_tts_original_get_audio = original
+            provider.get_audio = wrapped
+
+    def _unwrap_tts_providers(self) -> None:
+        try:
+            providers = self.context.get_all_tts_providers() or []
+        except Exception:
+            return
+        for provider in providers:
+            original = getattr(provider, "_beta_tts_original_get_audio", None)
+            if original is not None:
+                provider.get_audio = original
+                del provider._beta_tts_original_get_audio
+
+    async def _live_get_audio(self, tts_provider: Any, original: Any, text: str) -> str:
+        """Live 模式的一句话：小模型优化后走 MiniMax 中转；判定不朗读时返回空路径跳过。"""
+        target_language = self._get_target_language(None)
+        opt = await self._run_llm_optimizer(
+            None, text, tts_provider, force_tts=True, target_language=target_language
+        )
+        if opt is not None and opt.get("can_speak") in (False, "false", "False"):
+            return ""
+        prosody = dict(opt or {})
+        if target_language and opt is not None:
+            prosody["language_boost"] = target_language
+        speak_text = self._sanitize_by_switches(
+            (opt or {}).get("text") or text,
+            model_name=self._resolve_minimax_model_name(tts_provider),
+        )
+        if not speak_text.strip():
+            return ""
+        try:
+            return await self._synthesize_audio(
+                tts_provider=tts_provider,
+                text=speak_text,
+                emotion=prosody.get("emotion") or "auto",
+                sound_effect=prosody.get("sound_effects") or "none",
+                prosody=prosody,
+            )
+        except Exception as e:
+            logger.warning(f"[BetaTTS] Live 语音合成失败，改用原始合成: {e}")
+            return await original(speak_text)
+
+    # =========================================================================
     # 第 4 步：对接 minimaxTTS-openai-adapter 与 Record 组装
     # =========================================================================
 
@@ -609,8 +686,9 @@ class BetaTTSPlugin(Star):
                 prosody=prosody or {},
             )
 
-        # 兜底：若选了其他 TTS Provider，走标准 get_audio
-        return await tts_provider.get_audio(text)
+        # 兜底：若选了其他 TTS Provider，走标准 get_audio（绕过 Live 包装，避免重复处理）
+        get_audio = getattr(tts_provider, "_beta_tts_original_get_audio", tts_provider.get_audio)
+        return await get_audio(text)
 
     async def _call_minimax_adapter(
         self,
