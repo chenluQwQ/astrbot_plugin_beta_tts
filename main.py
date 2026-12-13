@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 
 from astrbot.api import AstrBotConfig, llm_tool, logger
-from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.event import AstrMessageEvent, MessageChain, ResultContentType, filter
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star, register
 from astrbot.core import file_token_service
@@ -236,7 +236,12 @@ class BetaTTSPlugin(Star):
             return
 
         result = event.get_result()
-        if not result or not result.chain or not result.is_llm_result():
+        # 流式输出时文字已逐段发出，这里收到的是汇总后的全文
+        is_stream = (
+            result is not None
+            and result.result_content_type == ResultContentType.STREAMING_FINISH
+        )
+        if not result or not result.chain or not (result.is_llm_result() or is_stream):
             return
 
         plain_comps = [c for c in result.chain if isinstance(c, Plain)]
@@ -349,6 +354,10 @@ class BetaTTSPlugin(Star):
             return
 
         record_comp = await self._build_record_component(audio_path, speak_text)
+        if is_stream:
+            # 流式结束的结果不会再被发送，语音单独补发一条
+            await event.send(MessageChain(chain=[record_comp]))
+            return
         dual_output = bool(self._cfg("trigger_settings", "dual_output", False))
 
         new_chain = []
