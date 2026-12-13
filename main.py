@@ -392,17 +392,22 @@ class BetaTTSPlugin(Star):
     def _strip_voice_tag(text: str, tag: str) -> tuple[str, bool]:
         if not tag or tag not in text:
             return text.strip(), False
-        stripped = re.sub(rf"\s*{re.escape(tag)}\s*", " ", text).strip()
-        return stripped, True
+        return BetaTTSPlugin._remove_tag(text, tag), True
+
+    @staticmethod
+    def _remove_tag(text: str, tag: str) -> str:
+        """去掉标记及其两侧的空格，保留换行（分段回复常按空行切段）。"""
+        text = re.sub(rf"[ \t]*{re.escape(tag)}[ \t]*", " ", text)
+        text = re.sub(r"[ \t]+(?=\n)|(?<=\n)[ \t]+", "", text)
+        return text.strip()
 
     @staticmethod
     def _update_plain_text_in_chain(chain: list, tag: str) -> None:
         if not tag:
             return
-        pattern = re.compile(rf"\s*{re.escape(tag)}\s*")
         for comp in chain:
             if isinstance(comp, Plain) and tag in comp.text:
-                comp.text = pattern.sub(" ", comp.text).strip()
+                comp.text = BetaTTSPlugin._remove_tag(comp.text, tag)
 
     @staticmethod
     def _extract_msg_text(content: Any) -> str:
