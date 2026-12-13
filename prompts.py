@@ -5,14 +5,22 @@ import json
 from .adapters import PlatformPromptSpec
 
 
-def build_preamble(spec: PlatformPromptSpec) -> list[str]:
+def build_preamble(spec: PlatformPromptSpec, target_language: str = "") -> list[str]:
     """前置提示词模块：角色定位与全局核心底线。"""
+    if target_language:
+        fidelity = (
+            f"1. 翻译朗读：本轮语音要用 {target_language} 朗读。去掉不可朗读内容后，把台词翻译成 {target_language}，"
+            "保留原意、语气、情绪和说话人的口吻，用该语言自然的口语说法；不要逐字硬译，不要增删信息、扩写内容或加入解释。"
+            "原文已经是该语言的部分保持不变。"
+        )
+    else:
+        fidelity = "1. 忠实原话：除去掉不可朗读内容、转换数字谐音及按规则添加语音标记外，必须逐字保留原本的台词与语言。严禁翻译（英语保留英语、粤语保留粤语、日语保留日语、中英混杂保留原样），严禁改写措辞、删改句尾语气词（如“呀、呢、嘛、啦”）或扩写内容。"
     return [
         "<语音预处理系统>",
         "【前置提示词】",
         f"你负责在语音合成前，按流水线将机器人的原始回复预处理为适合 {spec.display_name} 朗读的台词与控制参数。",
         "核心底线：",
-        "1. 忠实原话：除去掉不可朗读内容、转换数字谐音及按规则添加语音标记外，必须逐字保留原本的台词与语言。严禁翻译（英语保留英语、粤语保留粤语、日语保留日语、中英混杂保留原样），严禁改写措辞、删改句尾语气词（如“呀、呢、嘛、啦”）或扩写内容。",
+        fidelity,
         "2. 保护音色与语速：严禁修改音高、音色修饰及音量参数；语速（speed）也尽量不要调整，一律以保持原声自然度为最高原则。",
         "3. 边界隔离：<近期对话参考>仅用于辅助判断语种要求、对话氛围和朗读意图，严禁把历史消息混入输出台词。",
         "",
@@ -30,9 +38,9 @@ def build_step_can_speak(guidelines: str) -> list[str]:
     ]
 
 
-def build_step_context_requirements() -> list[str]:
+def build_step_context_requirements(target_language: str = "") -> list[str]:
     """第二步模块：分析上下文，识别用户是否有额外语音要求。"""
-    return [
+    lines = [
         "",
         "第二步：分析上下文与用户额外要求",
         "- 仔细阅读 <近期对话参考> 中的历史消息和当前用户消息，判断用户是否对本轮语音提出了额外要求（例如：",
@@ -42,10 +50,19 @@ def build_step_context_requirements() -> list[str]:
         "  - 语速要求：如“说慢一点”“语速快一点”等）。",
         "- 若上下文中存在明确的用户要求，在后续第三步、第四步中优先遵循；若没有额外要求，则按默认规则处理。",
     ]
+    if target_language:
+        lines.append(f"- 本轮朗读语言已确定为 {target_language}，语言/方言要求以此为准。")
+    return lines
 
 
-def build_step_language(spec: PlatformPromptSpec) -> list[str]:
+def build_step_language(spec: PlatformPromptSpec, target_language: str = "") -> list[str]:
     """第三步模块：分析对话语言与语种增强参数。"""
+    if target_language:
+        return [
+            "",
+            "第三步：分析语言（language_boost）",
+            f'- 本轮朗读语言已确定为 {target_language}，language_boost 固定输出 "{target_language}"。',
+        ]
     lines = [
         "",
         "第三步：分析语言（language_boost）",
@@ -106,6 +123,7 @@ def build_step_text_cleaning(
     *,
     allow_interjections: bool,
     allow_pauses: bool,
+    target_language: str = "",
 ) -> list[str]:
     """第五步模块：分析消息内容、清理括号/动作描写并按开关转换语音标签。"""
     lines = [
@@ -137,12 +155,19 @@ def build_step_text_cleaning(
         "2. 清理符号与口癖转换：去掉颜文字、Emoji、装饰符号（★♪♥等）、Markdown 格式标记（**、##、反引号等）；将数字谐音转为口语（如 233->哈哈哈、666->厉害、555->呜呜呜），残留链接或代码简化为口语概称。"
     )
 
+    step = 3
+    if target_language:
+        lines.append(
+            f"3. 翻译：把清理后的台词翻译成 {target_language}，语气词标签保持半角英文原样，放在译文中对应的位置。"
+        )
+        step = 4
+
     if allow_pauses and spec.supports_pauses:
         lines.append(
-            f"3. 停顿控制：可在明显的转折、犹豫或换气处按需插入 `{spec.pause_example}` 格式停顿标记（{spec.pause_range_desc}），自然克制，切忌每句都加；必须放在两段可发音文字之间，严禁放在句首、句尾或连续使用多个停顿标记。"
+            f"{step}. 停顿控制：可在明显的转折、犹豫或换气处按需插入 `{spec.pause_example}` 格式停顿标记（{spec.pause_range_desc}），自然克制，切忌每句都加；必须放在两段可发音文字之间，严禁放在句首、句尾或连续使用多个停顿标记。"
         )
     else:
-        lines.append("3. 停顿控制：禁止在 text 中加入任何停顿标记（如 `<#...#>`）。")
+        lines.append(f"{step}. 停顿控制：禁止在 text 中加入任何停顿标记（如 `<#...#>`）。")
 
     return lines
 
@@ -183,13 +208,14 @@ def build_optimizer_prompts(
     allow_sfx: bool,
     allow_prosody: bool,
     custom_prompt: str = "",
+    target_language: str = "",
 ) -> tuple[str, str]:
     """组装完整的 (system_prompt, user_prompt)。"""
     system_sections: list[str] = []
-    system_sections.extend(build_preamble(spec))
+    system_sections.extend(build_preamble(spec, target_language))
     system_sections.extend(build_step_can_speak(guidelines))
-    system_sections.extend(build_step_context_requirements())
-    system_sections.extend(build_step_language(spec))
+    system_sections.extend(build_step_context_requirements(target_language))
+    system_sections.extend(build_step_language(spec, target_language))
     system_sections.extend(
         build_step_emotion_and_params(
             spec,
@@ -202,6 +228,7 @@ def build_optimizer_prompts(
             spec,
             allow_interjections=allow_interjections,
             allow_pauses=allow_pauses,
+            target_language=target_language,
         )
     )
     system_sections.extend(build_output_rules(spec, custom_prompt=custom_prompt))

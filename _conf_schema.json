@@ -114,6 +114,12 @@
     "type": "object",
     "hint": "由轻量小模型一次性完成：判断是否适合朗读、过滤口语化文本、标注语气词/停顿/情绪",
     "items": {
+      "tts_language": {
+        "description": "语音朗读语言",
+        "type": "string",
+        "hint": "留空则按原文语言朗读。填写后小模型会把台词翻译成该语言再朗读，文字消息仍是原文。可填 English、Japanese、Korean、French 等，也可填 英语、日语、粤语、en、ja 等。",
+        "default": ""
+      },
       "max_tts_length": {
         "description": "最大允许朗读中文字数",
         "type": "int",

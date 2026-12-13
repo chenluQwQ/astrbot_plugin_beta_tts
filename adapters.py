@@ -49,6 +49,49 @@ MINIMAX_LANGUAGES: dict[str, str] = {
     "Korean": "纯韩文 / 韩语",
 }
 
+# 朗读语言别名（中文名 / 缩写 → MiniMax language_boost 标准名）
+_LANGUAGE_ALIASES: dict[str, str] = {
+    "中文": "Chinese", "普通话": "Chinese", "汉语": "Chinese", "zh": "Chinese",
+    "zh-cn": "Chinese", "mandarin": "Chinese",
+    "粤语": "Chinese,Yue", "广东话": "Chinese,Yue", "yue": "Chinese,Yue",
+    "cantonese": "Chinese,Yue", "chinese,yue": "Chinese,Yue",
+    "英语": "English", "英文": "English", "en": "English", "eng": "English",
+    "日语": "Japanese", "日文": "Japanese", "ja": "Japanese", "jp": "Japanese",
+    "韩语": "Korean", "韩文": "Korean", "ko": "Korean", "kr": "Korean",
+    "法语": "French", "法文": "French", "fr": "French",
+    "德语": "German", "德文": "German", "de": "German",
+    "西班牙语": "Spanish", "西语": "Spanish", "es": "Spanish",
+    "俄语": "Russian", "俄文": "Russian", "ru": "Russian",
+    "意大利语": "Italian", "it": "Italian",
+    "葡萄牙语": "Portuguese", "pt": "Portuguese",
+    "阿拉伯语": "Arabic", "ar": "Arabic",
+    "泰语": "Thai", "th": "Thai",
+    "越南语": "Vietnamese", "vi": "Vietnamese",
+    "印尼语": "Indonesian", "id": "Indonesian",
+}
+
+# 表示“保持原文语言、不翻译”的输入
+_KEEP_ORIGINAL_WORDS: frozenset[str] = frozenset(
+    {"", "auto", "off", "none", "original", "原文", "关闭", "不翻译"}
+)
+
+
+def resolve_tts_language(name: str) -> str:
+    """把用户填写的朗读语言解析为 MiniMax language_boost 标准名。
+
+    返回空字符串表示保持原文语言（不翻译）。未收录的语言名首字母大写后原样返回。
+    """
+    raw = str(name or "").strip()
+    low = raw.lower()
+    if low in _KEEP_ORIGINAL_WORDS:
+        return ""
+    if low in _LANGUAGE_ALIASES:
+        return _LANGUAGE_ALIASES[low]
+    if raw in _LANGUAGE_ALIASES:
+        return _LANGUAGE_ALIASES[raw]
+    return raw[:1].upper() + raw[1:]
+
+
 MINIMAX_NUMERIC_PARAMS: list[dict[str, Any]] = [
     {
         "name": "speed",
